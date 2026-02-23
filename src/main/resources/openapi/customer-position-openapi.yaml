@@ -1,0 +1,452 @@
+openapi: 3.0.1
+
+info:
+  title: Customer Position Service API
+  description: |
+    Manages debtor position records for credit evaluation.
+  version: 1.0.0
+  contact:
+    name: Gustavo Chiclla
+
+servers:
+  - url: http://localhost:8081/customer-position/v1
+    description: Local
+
+tags:
+  - name: Debtor Positions
+    description: Registration and retrieval of debtor credit positions
+
+paths:
+
+  /debtor-positions:
+    post:
+      tags: [Debtor Positions]
+      summary: Register a debtor position request
+      description: |
+        Receives the list of products (PDE, TIUX, etc.) and the applicants (personId list).
+        Generates a correlative `debtorPositionId` and persists the request.
+        The full position data is resolved asynchronously and available via GET.
+      operationId: registerDebtorPosition
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebtorPositionRequest'
+            examples:
+              pde_and_tiux:
+                $ref: '#/components/examples/DebtorPositionRequestExample'
+      responses:
+        '201':
+          description: Debtor position registered — returns ID and product list
+          headers:
+            Location:
+              description: URL to retrieve the full position
+              schema:
+                type: string
+                example: /api/v1/debtor-positions/DP-00001
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DebtorPositionCreatedResponse'
+              examples:
+                created:
+                  $ref: '#/components/examples/DebtorPositionCreatedExample'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /debtor-positions/{debtorPositionId}:
+    get:
+      tags: [Debtor Positions]
+      summary: Retrieve full debtor position by ID
+      description: |
+        Returns the credit position for each person registered under the given `debtorPositionId`.
+        Includes PDE fields (totalDebt, delinquentDebt, daysPastDue, etc.) and
+        a `tiuxDetail` list with the TIUX breakdown per card per person.
+        TIUX entries are generated with random data as they originate from a separate upstream flow.
+      operationId: getDebtorPositionById
+      parameters:
+        - $ref: '#/components/parameters/DebtorPositionId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Full credit position per person
+          headers:
+            X-Correlation-Id:
+              $ref: '#/components/headers/XCorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PersonPositionResponse'
+              examples:
+                full_result:
+                  $ref: '#/components/examples/PersonPositionResponseExample'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+# ─────────────────────────────────────────────────────────────
+# COMPONENTS
+# ─────────────────────────────────────────────────────────────
+components:
+
+  # ── PARAMETERS ──────────────────────────────────────────────
+  parameters:
+
+    DebtorPositionId:
+      name: debtorPositionId
+      in: path
+      required: true
+      description: Correlative debtor position identifier (format DP-NNNNN)
+      schema:
+        type: string
+        pattern: '^DP-\d{5}$'
+        example: DP-00001
+
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: Distributed tracing correlation ID. Auto-generated if not provided.
+      schema:
+        type: string
+        format: uuid
+        example: 7f3b9d22-0001-4abc-b123-000000000001
+
+  # ── HEADERS ─────────────────────────────────────────────────
+  headers:
+    XCorrelationId:
+      description: Correlation ID echoed from request or auto-generated
+      schema:
+        type: string
+        format: uuid
+
+  # ── SCHEMAS ─────────────────────────────────────────────────
+  schemas:
+
+    # ── POST REQUEST ──────────────────────────────────────────
+    DebtorPositionRequest:
+      type: object
+      required:
+        - product
+        - additionalInformation
+      properties:
+        product:
+          type: array
+          minItems: 1
+          description: List of product types to evaluate (e.g. PDE, TIUX)
+          items:
+            $ref: '#/components/schemas/ProductItem'
+        additionalInformation:
+          type: array
+          minItems: 1
+          description: List of persons to include in the position request
+          items:
+            $ref: '#/components/schemas/AdditionalInformation'
+
+    ProductItem:
+      type: object
+      required:
+        - value
+      properties:
+        value:
+          $ref: '#/components/schemas/ProductType'
+
+    AdditionalInformation:
+      type: object
+      required:
+        - personId
+      properties:
+        personId:
+          type: string
+          description: Person identifier — matches PERSON_ID in TBL_RISK_PRE_EVALUATION
+          example: "948088481"
+
+    # ── POST RESPONSE ─────────────────────────────────────────
+    DebtorPositionCreatedResponse:
+      type: object
+      required:
+        - debtorPositionId
+        - product
+      properties:
+        debtorPositionId:
+          type: string
+          description: Correlative identifier generated for this request (format DP-NNNNN)
+          pattern: '^DP-\d{5}$'
+          example: DP-00001
+        product:
+          type: array
+          description: Flat list of product codes registered
+          items:
+            type: string
+          example:
+            - PDE
+            - TIUX
+
+    # ── GET RESPONSE ──────────────────────────────────────────
+    PersonPositionResponse:
+      type: object
+      required:
+        - personId
+        - retrievedAt
+      properties:
+        personId:
+          type: string
+          description: Person identifier
+          example: "0848408"
+        relationType:
+          $ref: '#/components/schemas/RelationType'
+        totalDebt:
+          type: number
+          format: double
+          example: 45000.00
+        delinquentDebt:
+          type: number
+          format: double
+          example: 0.00
+        daysPastDue:
+          type: integer
+          example: 0
+        creditCardUtilization:
+          type: number
+          format: double
+          description: Percentage 0–100
+          example: 42.5
+        availableCredit:
+          type: number
+          format: double
+          example: 55000.00
+        currencyExposure:
+          type: string
+          description: ISO 4217 currency code
+          example: PEN
+        riskClassification:
+          type: string
+          example: NORMAL
+        retrievedAt:
+          type: string
+          format: date-time
+          example: '2024-06-01T10:30:05Z'
+        tiuxDetail:
+          type: array
+          description: |
+            TIUX breakdown per card. Structure:
+            - name: TIUX-{productCode}-{cardNumber}           → normal exposure
+            - name: TIUX-{productCode}-{cardNumber}-MORA      → delinquent exposure
+            Generated randomly (data originates from a separate upstream flow).
+          items:
+            $ref: '#/components/schemas/TiuxDetail'
+
+    TiuxDetail:
+      type: object
+      required:
+        - name
+        - mount
+      properties:
+        name:
+          type: string
+          description: |
+            TIUX entry identifier.
+            Pattern: TIUX-{productCode}-{cardNumber} or TIUX-{productCode}-{cardNumber}-MORA
+          example: TIUX-CCTBD-205484848255
+        mount:
+          type: number
+          format: double
+          description: Monetary amount exposed on this TIUX entry
+          example: 887477754.844
+
+    # ── ENUMS ─────────────────────────────────────────────────
+    ProductType:
+      type: string
+      enum:
+        - PDE
+        - TIUX
+        - SGR
+        - MORA
+      description: |
+        Product types for position evaluation:
+        - PDE:  Posición Deudora de Exposición
+        - TIUX: Tarjetas / credit card exposure breakdown
+        - SGR:  Sistema de Garantías
+        - MORA: Delinquency status
+
+    RelationType:
+      type: string
+      enum:
+        - TITULAR
+        - RELACIONADO
+        - REPRESENTANTE_LEGAL
+
+    # ── ERROR (problem+json RFC 7807) ──────────────────────────
+    ProblemDetail:
+      type: object
+      required:
+        - type
+        - title
+        - status
+        - detail
+      properties:
+        type:
+          type: string
+          format: uri
+          example: https://api.internal.bank.com/problems/validation-error
+        title:
+          type: string
+          example: Validation Error
+        status:
+          type: integer
+          example: 400
+        detail:
+          type: string
+          example: Field 'product' must not be empty
+        correlationId:
+          type: string
+          format: uuid
+          example: 7f3b9d22-0001-4abc-b123-000000000001
+        timestamp:
+          type: string
+          format: date-time
+          example: '2024-06-01T10:30:00Z'
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldError'
+
+    FieldError:
+      type: object
+      properties:
+        field:
+          type: string
+          example: product
+        message:
+          type: string
+          example: must not be empty
+        rejectedValue:
+          example: []
+
+  # ── RESPONSES ────────────────────────────────────────────────
+  responses:
+
+    BadRequest:
+      description: Bad Request — malformed or invalid request
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://api.internal.bank.com/problems/bad-request
+            title: Bad Request
+            status: 400
+            detail: Field 'product' must not be empty
+            correlationId: 7f3b9d22-0001-4abc-b123-000000000001
+            timestamp: '2024-06-01T10:30:00Z'
+
+    UnprocessableEntity:
+      description: Unprocessable Entity — business rule violation
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://api.internal.bank.com/problems/business-rule-violation
+            title: Business Rule Violation
+            status: 422
+            detail: At least one personId is required in additionalInformation
+            correlationId: 7f3b9d22-0001-4abc-b123-000000000001
+            timestamp: '2024-06-01T10:30:00Z'
+
+    NotFound:
+      description: Debtor position not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://api.internal.bank.com/problems/not-found
+            title: Not Found
+            status: 404
+            detail: No debtor position found for id DP-00001
+            correlationId: 7f3b9d22-0001-4abc-b123-000000000001
+            timestamp: '2024-06-01T10:30:00Z'
+
+    InternalServerError:
+      description: Unexpected internal error
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetail'
+          example:
+            type: https://api.internal.bank.com/problems/internal-error
+            title: Internal Server Error
+            status: 500
+            detail: An unexpected error occurred. Contact support with correlationId.
+            correlationId: 7f3b9d22-0001-4abc-b123-000000000001
+            timestamp: '2024-06-01T10:30:00Z'
+
+  # ── EXAMPLES ─────────────────────────────────────────────────
+  examples:
+
+    DebtorPositionRequestExample:
+      summary: Register PDE + TIUX for two persons
+      value:
+        product:
+          - value: PDE
+          - value: TIUX
+        additionalInformation:
+          - personId: "948088481"
+          - personId: "0848408"
+
+    DebtorPositionCreatedExample:
+      summary: Created response with correlative ID
+      value:
+        debtorPositionId: DP-00001
+        product:
+          - PDE
+          - TIUX
+
+    PersonPositionResponseExample:
+      summary: Full position per person including TIUX detail
+      value:
+        - personId: "0848408"
+          relationType: TITULAR
+          totalDebt: 45000
+          delinquentDebt: 0
+          daysPastDue: 0
+          creditCardUtilization: 42.5
+          availableCredit: 55000
+          currencyExposure: PEN
+          riskClassification: NORMAL
+          retrievedAt: '2024-06-01T10:30:05Z'
+          tiuxDetail:
+            - name: TIUX-CCTBD-205484848255
+              mount: 887477754.844
+            - name: TIUX-CCTBD-205484848255-MORA
+              mount: 848.840
+        - personId: "PER-00067890"
+          relationType: REPRESENTANTE_LEGAL
+          totalDebt: 12000
+          delinquentDebt: 0
+          daysPastDue: 0
+          creditCardUtilization: 25
+          availableCredit: 38000
+          currencyExposure: PEN
+          riskClassification: NORMAL
+          retrievedAt: '2024-06-01T10:30:05Z'
+          tiuxDetail:
+            - name: TIUX-CCTBD-205484848255
+              mount: 887477754.844
+            - name: TIUX-CCTBD-287878700808
+              mount: 2452.844
+            - name: TIUX-CCTBD-205484848255-MORA
+              mount: 848.840
